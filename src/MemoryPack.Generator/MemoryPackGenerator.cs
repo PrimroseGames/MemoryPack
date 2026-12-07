@@ -105,29 +105,28 @@ public partial class MemoryPackGenerator : IIncrementalGenerator
             });
         }
         {
-            // One module initializer per assembly runs the static constructor of every [MemoryPackable]
-            // type it can name, which registers that type's formatters. Lookups then never depend on
-            // finding a type's registration method at runtime, which NativeAOT can't do without metadata.
-            var registrationTargets = context.SyntaxProvider.ForAttributeWithMetadataName(
-                    MemoryPackableAttributeFullName,
-                    predicate: static (node, token) => node is ClassDeclarationSyntax
-                                                            or StructDeclarationSyntax
-                                                            or RecordDeclarationSyntax
-                                                            or InterfaceDeclarationSyntax,
-                    transform: static (context, token) => ModuleRegistrationTarget((INamedTypeSymbol)context.TargetSymbol, (TypeDeclarationSyntax)context.TargetNode))
+            // One module initializer per assembly. Without a JIT it runs the static constructor of every
+            // [MemoryPackable] type it can name, which registers that type's formatters and keeps the
+            // constructor: NativeAOT can't find a type's registration method at runtime. With a JIT each type
+            // registers when it is first asked for, and the initializer names what a type registers for others.
+            var registrationTargets = typeDeclarations
+                .Combine(context.CompilationProvider)
+                .WithComparer(Comparer.Instance)
+                .Combine(logProvider)
+                .Select(static (source, token) => ModuleRegistration.Create(source.Left.Item1, source.Left.Item2, source.Right, token))
                 .Where(static x => x != null)
                 .Collect()
                 .WithTrackingName("MemoryPack.MemoryPackable.3_ModuleRegistrationTargets");
 
-            var hasModuleInitializer = context.CompilationProvider
-                .Select(static (compilation, token) => compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") != null);
+            var moduleSupport = context.CompilationProvider
+                .Select(static (compilation, token) => ModuleSupportOf(compilation));
 
-            context.RegisterSourceOutput(registrationTargets.Combine(hasModuleInitializer), static (context, source) =>
+            context.RegisterSourceOutput(registrationTargets.Combine(moduleSupport), static (context, source) =>
             {
-                var (targets, supported) = source;
-                if (!supported || targets.IsDefaultOrEmpty) return;
+                var (targets, support) = source;
+                if (support == ModuleSupport.None || targets.IsDefaultOrEmpty) return;
 
-                context.AddSource("MemoryPack.ModuleRegistration.g.cs", EmitModuleRegistration(targets));
+                context.AddSource("MemoryPack.ModuleRegistration.g.cs", EmitModuleRegistration(targets!, support == ModuleSupport.OnDemand));
             });
         }
         {
@@ -168,12 +167,91 @@ public partial class MemoryPackGenerator : IIncrementalGenerator
         return symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    static string EmitModuleRegistration(IEnumerable<string?> targets)
+    enum ModuleSupport
     {
+        None,
+        AtModuleLoad,
+        OnDemand,
+    }
+
+    // Whether the compilation can hold a module initializer, and whether the runtime library it builds
+    // against lets types register on demand.
+    static ModuleSupport ModuleSupportOf(Compilation compilation)
+    {
+        if (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") == null) return ModuleSupport.None;
+
+        var provider = compilation.GetTypeByMetadataName("MemoryPack.MemoryPackFormatterProvider");
+        var runtimeFeature = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.RuntimeFeature");
+        var onDemand = provider != null && provider.GetMembers("RegistersOnDemand").Length != 0
+                       && runtimeFeature != null && runtimeFeature.GetMembers("IsDynamicCodeSupported").Length != 0;
+        return onDemand ? ModuleSupport.OnDemand : ModuleSupport.AtModuleLoad;
+    }
+
+    readonly record struct ValidatorRegistration(string Type, bool OwnerSpecific);
+
+    // One [MemoryPackable] type the module initializer can name: the raw-copied types it registers a formatter
+    // or a check for, and whether it registers for a type the initializer can't name.
+    sealed record ModuleRegistration(string Target, EquatableArray<string> Formatters, EquatableArray<ValidatorRegistration> Validators, bool NamesUnnameable)
+    {
+        public static ModuleRegistration? Create(TypeDeclarationSyntax syntax, Compilation compilation, GenerateOptions options, CancellationToken token)
+        {
+            if (compilation.GetSemanticModel(syntax.SyntaxTree).GetDeclaredSymbol(syntax, token) is not INamedTypeSymbol symbol) return null;
+
+            var target = ModuleRegistrationTarget(symbol, syntax);
+            if (target == null) return null;
+
+            var formatters = new List<string>();
+            var validators = new List<ValidatorRegistration>();
+            var namesUnnameable = false;
+
+            // A type nothing is generated for has no registrations of its own.
+            if (IsPartial(syntax) && (!IsNested(syntax) || IsNestedContainingTypesPartial(syntax)))
+            {
+                try
+                {
+                    var meta = new TypeMeta(symbol, new ReferenceSymbols(compilation)) { ValidateEnumsAndBools = options.ValidateEnumsAndBools };
+                    if (meta.IsUnion || meta.GenerateType != GenerateType.NoGenerate)
+                    {
+                        foreach (var type in meta.UnmanagedFormatterRegistrations())
+                        {
+                            if (IsNameable(type, compilation)) formatters.Add(type.FullyQualifiedToString());
+                            else namesUnnameable = true;
+                        }
+                        foreach (var (type, ownerSpecific) in meta.ValidatorRegistrations())
+                        {
+                            if (IsNameable(type, compilation)) validators.Add(new ValidatorRegistration(type.FullyQualifiedToString(), ownerSpecific));
+                            else namesUnnameable = true;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A type the generator can't read is reported where its code is generated; register it at module load.
+                    namesUnnameable = true;
+                }
+            }
+
+            return new ModuleRegistration(target, formatters.ToArray(), validators.ToArray(), namesUnnameable);
+        }
+    }
+
+    static string EmitModuleRegistration(IEnumerable<ModuleRegistration> registrations, bool onDemand)
+    {
+        var targets = registrations
+            .GroupBy(x => x.Target, StringComparer.Ordinal)
+            .Select(x => x.First())
+            .OrderBy(x => x.Target, StringComparer.Ordinal)
+            .ToArray();
+
+        const string RunConstructor = "global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor";
+        const string Provider = "global::MemoryPack.MemoryPackFormatterProvider";
+
         var sb = new StringBuilder();
         sb.AppendLine("""
 // <auto-generated/>
 #pragma warning disable CA2255
+#pragma warning disable CS0612 // Type or member is obsolete
+#pragma warning disable CS0618 // Type or member is obsolete
 
 namespace MemoryPack.Generated
 {
@@ -183,12 +261,64 @@ namespace MemoryPack.Generated
         internal static void Register()
         {
 """);
-        foreach (var target in targets.OfType<string>().Distinct().OrderBy(x => x, StringComparer.Ordinal))
+        if (onDemand)
         {
-            sb.AppendLine($"            global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof({target}).TypeHandle);");
+            sb.AppendLine($$"""
+            if (global::System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && {{Provider}}.RegistersOnDemand)
+            {
+                RegisterOnDemand();
+                return;
+            }
+""");
+        }
+        sb.AppendLine("""
+            RegisterAll();
+        }
+
+        static void RegisterAll()
+        {
+""");
+        foreach (var target in targets)
+        {
+            sb.AppendLine($"            {RunConstructor}(typeof({target.Target}).TypeHandle);");
         }
         sb.AppendLine("""
         }
+""");
+        if (onDemand)
+        {
+            // The first type in this order to register for a type is the one named for it, as it is the first
+            // whose static constructor RegisterAll runs.
+            sb.AppendLine("""
+
+        static void RegisterOnDemand()
+        {
+""");
+            var formatters = new HashSet<string>(StringComparer.Ordinal);
+            var validators = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var target in targets)
+            {
+                if (target.NamesUnnameable)
+                {
+                    sb.AppendLine($"            {RunConstructor}(typeof({target.Target}).TypeHandle);");
+                    continue;
+                }
+                foreach (var type in target.Formatters)
+                {
+                    if (!formatters.Add(type)) continue;
+                    sb.AppendLine($"            {Provider}.AddFormatterRegistrant(typeof({type}), typeof({target.Target}));");
+                }
+                foreach (var validator in target.Validators)
+                {
+                    if (!validators.Add(validator.Type)) continue;
+                    sb.AppendLine($"            {Provider}.AddValidatorRegistrant(typeof({validator.Type}), typeof({target.Target}), {(validator.OwnerSpecific ? "true" : "false")});");
+                }
+            }
+            sb.AppendLine("""
+        }
+""");
+        }
+        sb.AppendLine("""
     }
 }
 """);

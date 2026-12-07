@@ -6,34 +6,56 @@ namespace MemoryPack;
 // Checks for values the reader copies as raw bytes, which no formatter sees field by field: an enum
 // must hold a declared value or zero, a bool is normalized to 0 or 1, and a struct checks its fields.
 // The generator registers them when MemoryPackGenerator_ValidateEnumsAndBools is on. With none
-// registered for T, a raw read costs one static load.
+// registered for T, a raw read costs two static loads, or one where types register at module load.
 public static class UnmanagedValidator<T>
 {
     public delegate void Validate(Span<T> values);
 
     static Validate? validator;
 
-    public static bool IsRegistered => validator != null;
+    // Set once the types that register T's check have run, so the first raw read of T finds it.
+    static bool resolved;
+
+    public static bool IsRegistered => Current() != null;
 
     // The first registration wins.
     public static void Register(Validate validate)
     {
         ArgumentNullException.ThrowIfNull(validate);
+        if (RuntimeFeature.IsDynamicCodeSupported && !Volatile.Read(ref resolved))
+        {
+            MemoryPackFormatterProvider.RunOwnerSpecificValidatorRegistrant(typeof(T));
+        }
         Interlocked.CompareExchange(ref validator, validate, null);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Run(Span<T> values)
     {
-        var validate = validator;
+        var validate = Current();
         if (validate != null && !values.IsEmpty) validate(values);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Run(ref T value)
     {
-        var validate = validator;
+        var validate = Current();
         if (validate != null) validate(new Span<T>(ref value));
+    }
+
+    // The flag is read first: once it is set, the field holds whatever the registering types left there.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Validate? Current()
+    {
+        return !RuntimeFeature.IsDynamicCodeSupported || Volatile.Read(ref resolved) ? validator : Resolve();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static Validate? Resolve()
+    {
+        MemoryPackFormatterProvider.RunValidatorRegistrants(typeof(T));
+        Volatile.Write(ref resolved, true);
+        return validator;
     }
 }
 

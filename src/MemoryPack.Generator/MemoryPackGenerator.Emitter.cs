@@ -535,15 +535,33 @@ partial {{classOrStructOrRecord}} {{TypeName}} : IMemoryPackable<{{TypeName}}>
 """;
     }
 
-    string EmitAdditionalRegisterFormatter(string indent)
+    (ITypeSymbol Type, string? Formatter)[] AdditionalFormatters()
     {
         var collector = new TypeCollector();
         collector.Visit(this, false);
 
-        var types = collector.GetTypes()
+        return collector.GetTypes()
             .Select(x => (x, reference.KnownTypes.GetNonDefaultFormatterName(x)))
             .Where(x => x.Item2 != null)
             .ToArray();
+    }
+
+    // The raw-copied member types this type registers a formatter for. Until its static constructor has run,
+    // the provider's own choice for one of them is a plain copy, which skips the checks some of these make.
+    // An enum is left out: the formatter registered for it is the same plain copy and check.
+    public IEnumerable<ITypeSymbol> UnmanagedFormatterRegistrations()
+    {
+        if (IsUnion || GenerateType == GenerateType.Collection) return Array.Empty<ITypeSymbol>();
+
+        return AdditionalFormatters()
+            .Select(x => x.Type)
+            .Where(x => x.IsUnmanagedType && x.TypeKind != TypeKind.Enum && !SymbolEqualityComparer.Default.Equals(x, Symbol))
+            .ToArray();
+    }
+
+    string EmitAdditionalRegisterFormatter(string indent)
+    {
+        var types = AdditionalFormatters();
 
         if (types.Length == 0) return "";
 

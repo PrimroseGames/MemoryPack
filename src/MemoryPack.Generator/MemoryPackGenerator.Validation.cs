@@ -60,6 +60,14 @@ public partial class TypeMeta
         return Plan.EmitMethods();
     }
 
+    // The types this type registers a check for besides itself, and whether the check covers only the
+    // fields this type can reach, where another type's check for the same type may cover different ones.
+    public IEnumerable<(ITypeSymbol Type, bool OwnerSpecific)> ValidatorRegistrations()
+    {
+        if (!ValidateEnumsAndBools || IsUnion || GenerateType == GenerateType.Collection) return Array.Empty<(ITypeSymbol, bool)>();
+        return Plan.Registrations();
+    }
+
     sealed class ValidationPlan
     {
         readonly TypeMeta type;
@@ -182,6 +190,21 @@ public partial class TypeMeta
             {
                 Collect(check.Type);
             }
+        }
+
+        public List<(ITypeSymbol Type, bool OwnerSpecific)> Registrations()
+        {
+            var result = new List<(ITypeSymbol, bool)>();
+            if (registersBool)
+            {
+                result.Add((reference.Compilation.GetSpecialType(SpecialType.System_Boolean), false));
+            }
+            foreach (var t in registered)
+            {
+                var sameFromEveryType = t.TypeKind == TypeKind.Enum || BuiltinValidator(t) != null || (t is INamedTypeSymbol n && IsNullable(n));
+                result.Add((t, !sameFromEveryType));
+            }
+            return result;
         }
 
         public string EmitRegistrations(string indent)

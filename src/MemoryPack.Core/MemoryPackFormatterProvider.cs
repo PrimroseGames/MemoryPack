@@ -31,6 +31,20 @@ public static partial class MemoryPackFormatterProvider
         { typeof(Nullable<>), typeof(NullableFormatter<>) },
     };
 
+    // What a generated type registers for a type other than itself, by the type whose static constructor does it.
+    static readonly ConcurrentDictionary<Type, Type> formatterRegistrants = new ConcurrentDictionary<Type, Type>();
+    static readonly ConcurrentDictionary<Type, (Type Registrant, bool OwnerSpecific)> validatorRegistrants = new ConcurrentDictionary<Type, (Type, bool)>();
+
+    /// <summary>
+    /// Whether a generated type registers its formatters and checks the first time one is asked for, where
+    /// compiling every type's registration at module load costs each process about a second. False without a JIT,
+    /// where registering at module load is what keeps each type's static constructor, and when the
+    /// MemoryPack.RegisterAtModuleLoad switch is set.
+    /// </summary>
+    public static bool RegistersOnDemand { get; } =
+        RuntimeFeature.IsDynamicCodeSupported
+        && !(AppContext.TryGetSwitch("MemoryPack.RegisterAtModuleLoad", out var atModuleLoad) && atModuleLoad);
+
     static partial void RegisterInitialFormatters();
 
     static MemoryPackFormatterProvider()
@@ -70,6 +84,25 @@ public static partial class MemoryPackFormatterProvider
         Register(new ArrayFormatter<System.Globalization.CultureInfo>());
         Register(new TimeZoneInfoFormatter());
         Register(new ArrayFormatter<TimeZoneInfo>());
+    }
+
+    /// <summary>
+    /// For generated code: <paramref name="registrant" />'s static constructor registers the formatter a member
+    /// of type <paramref name="type" /> is read with. The first registrant named for a type is kept.
+    /// </summary>
+    public static void AddFormatterRegistrant(Type type, Type registrant)
+    {
+        formatterRegistrants.TryAdd(type, registrant);
+    }
+
+    /// <summary>
+    /// For generated code: <paramref name="registrant" />'s static constructor registers the check for raw copies of
+    /// <paramref name="type" />. <paramref name="ownerSpecific" /> when the check covers only the fields the
+    /// registrant can reach, so the first registrant named must be the one whose check is used.
+    /// </summary>
+    public static void AddValidatorRegistrant(Type type, Type registrant, bool ownerSpecific)
+    {
+        validatorRegistrants.TryAdd(type, (registrant, ownerSpecific));
     }
 
     public static void RegisterGenericType(Type genericType, Type genericFormatterType)
@@ -164,7 +197,7 @@ public static partial class MemoryPackFormatterProvider
             return formatter;
         }
 
-        if (TryRunRegisteringConstructor(type))
+        if (TryRunFormatterRegistrant(type) | TryRunRegisteringConstructor(type))
         {
             // try again
             if (formatters.TryGetValue(type, out formatter))
@@ -207,6 +240,31 @@ public static partial class MemoryPackFormatterProvider
         return true;
     }
 
+    // The formatter for a type one generated type reads as a member, registered by that type's static constructor.
+    [UnconditionalSuppressMessage("Trimming", "IL2059", Justification = "Registrants are named only where types register on demand, which needs a JIT.")]
+    static bool TryRunFormatterRegistrant(Type type)
+    {
+        if (!formatterRegistrants.TryGetValue(type, out var registrant)) return false;
+
+        RuntimeHelpers.RunClassConstructor(registrant.TypeHandle);
+        return true;
+    }
+
+    // Everything that registers a check for raw copies of the type: the type itself, then the type named for it.
+    [UnconditionalSuppressMessage("Trimming", "IL2059", Justification = "Registrants are named only where types register on demand, which needs a JIT.")]
+    internal static void RunValidatorRegistrants(Type type)
+    {
+        TryRunRegisteringConstructor(type);
+        if (validatorRegistrants.TryGetValue(type, out var entry)) RuntimeHelpers.RunClassConstructor(entry.Registrant.TypeHandle);
+    }
+
+    // Before another type registers its own check for the type: the type named for it, when checks differ by owner.
+    [UnconditionalSuppressMessage("Trimming", "IL2059", Justification = "Registrants are named only where types register on demand, which needs a JIT.")]
+    internal static void RunOwnerSpecificValidatorRegistrant(Type type)
+    {
+        if (validatorRegistrants.TryGetValue(type, out var entry) && entry.OwnerSpecific) RuntimeHelpers.RunClassConstructor(entry.Registrant.TypeHandle);
+    }
+
     static class Check<T>
     {
         public static bool registered;
@@ -223,6 +281,8 @@ public static partial class MemoryPackFormatterProvider
             try
             {
                 var type = typeof(T);
+                if (TryRunFormatterRegistrant(type) && Volatile.Read(ref Check<T>.registered)) return;
+
                 if (TryRunRegisteringConstructor(type))
                 {
                     if (Volatile.Read(ref Check<T>.registered)) return;

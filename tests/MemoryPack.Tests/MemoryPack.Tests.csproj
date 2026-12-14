@@ -12,6 +12,11 @@
         <CompilerVisibleProperty Include="MemoryPackGenerator_ValidateEnumsAndBools" />
     </ItemGroup>
 
+    <!-- dotnet test -p:MemoryPackRegisterAtModuleLoad=true runs the suite registering the way a runtime without a JIT does. -->
+    <ItemGroup Condition="'$(MemoryPackRegisterAtModuleLoad)' == 'true'">
+        <RuntimeHostConfigurationOption Include="MemoryPack.RegisterAtModuleLoad" Value="true" />
+    </ItemGroup>
+
     <ItemGroup>
         <PackageReference Include="FluentAssertions" Version="6.7.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.4.0" />

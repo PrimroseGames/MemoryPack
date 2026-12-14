@@ -953,10 +953,11 @@ partial {{classOrStructOrRecord}} {{TypeName}} : IMemoryPackable<{{TypeName}}>
         var classOrInterfaceOrRecord = IsRecord ? "record" : (Symbol.TypeKind == TypeKind.Interface) ? "interface" : "class";
 
         var staticRegisterFormatterMethod = $"static void IMemoryPackFormatterRegister.";
-        var register = $"global::MemoryPack.MemoryPackFormatterProvider.Register<{TypeName}>();";
         var scopedRef = "scoped ref";
         string serializeMethodSignarture = "Serialize<TBufferWriter>(ref MemoryPackWriter<TBufferWriter>";
 
+        // The static constructor registers directly: through Register<T>() an interface union would be a
+        // constrained call that Mono resolves to the abstract declaration ("Method has no body").
         var code = $$"""
 
 partial {{classOrInterfaceOrRecord}} {{TypeName}} : IMemoryPackFormatterRegister
@@ -965,12 +966,14 @@ partial {{classOrInterfaceOrRecord}} {{TypeName}} : IMemoryPackFormatterRegister
 
     static {{Symbol.Name}}()
     {
-        {{register}}
+        __MemoryPackRegisterFormatters();
         StaticConstructor();
     }
 
     [global::MemoryPack.Internal.Preserve]
-    {{staticRegisterFormatterMethod}}RegisterFormatter()
+    {{staticRegisterFormatterMethod}}RegisterFormatter() => __MemoryPackRegisterFormatters();
+
+    private static void __MemoryPackRegisterFormatters()
     {
         if (!global::MemoryPack.MemoryPackFormatterProvider.IsRegistered<{{TypeName}}>())
         {

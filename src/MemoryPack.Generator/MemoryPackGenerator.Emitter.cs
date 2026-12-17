@@ -330,9 +330,48 @@ public partial class TypeMeta
         var scopedRef = "scoped ref";
         var staticRegisterFormatterMethod = $"static void IMemoryPackFormatterRegister.";
         var staticMemoryPackableMethod = $"static void IMemoryPackable<{TypeName}>.";
-        var registerBody = $"global::MemoryPack.MemoryPackFormatterProvider.Register(new global::MemoryPack.Formatters.MemoryPackableFormatter<{TypeName}>());";
+        // A class or a generic type gets a formatter of its own that calls its serializer by name. Shared generic
+        // code reaching such a type's Serialize through the interface constraint gets a null function pointer
+        // under NativeAOT when the runtime builds the caller's dictionary after the callee's.
+        var ownFormatter = !IsValueType || IsInGenericScope();
+        var registerBody = !ownFormatter
+            ? $"global::MemoryPack.MemoryPackFormatterProvider.Register(new global::MemoryPack.Formatters.MemoryPackableFormatter<{TypeName}>());"
+            : "global::MemoryPack.MemoryPackFormatterProvider.Register(new __MemoryPackFormatter());";
         var registerT = $"global::MemoryPack.MemoryPackFormatterProvider.Register<{TypeName}>();";
         var serializeMethodSignarture = "Serialize<TBufferWriter>(ref MemoryPackWriter<TBufferWriter>";
+
+        var serializeHeader = !ownFormatter
+            ? $$"""
+    [global::MemoryPack.Internal.Preserve]
+    {{staticMemoryPackableMethod}}{{serializeMethodSignarture}} writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
+"""
+            : $$"""
+    [global::MemoryPack.Internal.Preserve]
+    sealed class __MemoryPackFormatter : global::MemoryPack.MemoryPackFormatter<{{TypeName}}>
+    {
+        [global::MemoryPack.Internal.Preserve]
+        public override void Serialize<TBufferWriter>(ref MemoryPackWriter<TBufferWriter> writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
+        {
+            __MemoryPackSerialize(ref writer, ref value);
+        }
+
+        [global::MemoryPack.Internal.Preserve]
+        public override void Deserialize(ref MemoryPackReader reader, {{scopedRef}} {{TypeName}}{{nullable}} value)
+        {
+            reader.ReadPackable(ref value);
+        }
+    }
+
+    [global::MemoryPack.Internal.Preserve]
+    {{staticMemoryPackableMethod}}{{serializeMethodSignarture}} writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
+    {
+        __MemoryPackSerialize(ref writer, ref value);
+    }
+
+    [global::MemoryPack.Internal.Preserve]
+    private static void __MemoryPackSerialize<TBufferWriter>(ref MemoryPackWriter<TBufferWriter> writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
+        where TBufferWriter : global::System.Buffers.IBufferWriter<byte>
+""";
 
         foreach (var declaration in containingTypeDeclarations)
         {
@@ -368,8 +407,7 @@ partial {{classOrStructOrRecord}} {{TypeName}} : IMemoryPackable<{{TypeName}}>
 {{EmitValidationRegistrations("        ")}}
     }
 
-    [global::MemoryPack.Internal.Preserve]
-    {{staticMemoryPackableMethod}}{{serializeMethodSignarture}} writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
+{{serializeHeader}}
     {
 {{OnSerializing.Select(x => "        " + x.Emit()).NewLine()}}
 {{serializeBody}}
@@ -1010,6 +1048,16 @@ partial {{classOrInterfaceOrRecord}} {{TypeName}} : IMemoryPackFormatterRegister
 """;
 
         return code;
+    }
+
+    // A type nested in a generic type is generic too.
+    bool IsInGenericScope()
+    {
+        for (var type = Symbol; type is not null; type = type.ContainingType)
+        {
+            if (type.IsGenericType) return true;
+        }
+        return false;
     }
 
     public void EmitUnionFormatterTemplate(StringBuilder writer, INamedTypeSymbol formatterSymbol)

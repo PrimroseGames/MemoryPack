@@ -349,9 +349,17 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
     {
         depth++;
         if (depth == DepthLimit) MemoryPackSerializationException.ThrowReachedDepthLimit(typeof(T));
-        T.Serialize(ref this, ref Unsafe.AsRef(in value));
+        if (SerializesDirectly<T>())
+            T.Serialize(ref this, ref Unsafe.AsRef(in value));
+        else
+            GetFormatter<T>().Serialize(ref this, ref Unsafe.AsRef(in value));
         depth--;
     }
+
+    // A class or a generic type goes through its formatter: from shared generic code, calling its Serialize
+    // through the constraint can get a null function pointer under NativeAOT.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool SerializesDirectly<T>() => typeof(T).IsValueType && !typeof(T).IsGenericType;
 
     // non packable, get formatter dynamically.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -459,7 +467,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         WriteCollectionHeader(value.Length);
         for (int i = 0; i < value.Length; i++)
         {
-            T.Serialize(ref this, ref value[i]);
+            if (SerializesDirectly<T>())
+                T.Serialize(ref this, ref value[i]);
+            else
+                GetFormatter<T>().Serialize(ref this, ref value[i]);
         }
     }
 
@@ -476,7 +487,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         WriteCollectionHeader(value.Length);
         for (int i = 0; i < value.Length; i++)
         {
-            T.Serialize(ref this, ref value[i]);
+            if (SerializesDirectly<T>())
+                T.Serialize(ref this, ref value[i]);
+            else
+                GetFormatter<T>().Serialize(ref this, ref value[i]);
         }
     }
 
@@ -493,7 +507,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         WriteCollectionHeader(value.Length);
         for (int i = 0; i < value.Length; i++)
         {
-            T.Serialize(ref this, ref Unsafe.AsRef(in value[i]));
+            if (SerializesDirectly<T>())
+                T.Serialize(ref this, ref Unsafe.AsRef(in value[i]));
+            else
+                GetFormatter<T>().Serialize(ref this, ref Unsafe.AsRef(in value[i]));
         }
     }
 

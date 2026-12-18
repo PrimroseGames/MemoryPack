@@ -1,18 +1,90 @@
+using System;
 using System.Collections.Generic;
 using System.IO.Compression;
 
 namespace MemoryPack.Tests;
 
-// Formatters register without reflecting over the type: the module initializer runs every
-// nameable [MemoryPackable] type's static constructor, and the provider runs it for the rest.
+// Formatters register without reflecting over the type: a type's static constructor registers them, and
+// the provider runs it when the type is first asked for. Where types register at module load
+// (MemoryPack.RegisterAtModuleLoad, or no JIT) the module initializer has run every nameable one already.
 public class RegistrationTest
 {
-    [Fact]
-    public void ModuleInitializerRegistersUntouchedType()
+    static byte[] Patch(byte[] bytes, int offset, byte value)
     {
-        // Nothing else names RegistrationProbe, so only the module initializer could have registered it.
+        var copy = (byte[])bytes.Clone();
+        copy[offset] = value;
+        return copy;
+    }
+
+    [Fact]
+    public void UntouchedTypeRegistersWhenFirstAskedFor()
+    {
+        // Nothing else names RegistrationProbe, so before this only the module initializer could have registered it.
+        MemoryPackFormatterProvider.IsRegistered<RegistrationProbe>().Should().Be(!MemoryPackFormatterProvider.RegistersOnDemand);
+
+        var bin = MemoryPackSerializer.Serialize(new RegistrationProbe { Value = 7 });
+        MemoryPackSerializer.Deserialize<RegistrationProbe>(bin)!.Value.Should().Be(7);
         MemoryPackFormatterProvider.IsRegistered<RegistrationProbe>().Should().BeTrue();
         MemoryPackFormatterProvider.IsRegistered<RegistrationProbe[]>().Should().BeTrue();
+    }
+
+    [Fact]
+    public void CheckIsFoundBeforeTheTypeRegisteringItHasRun()
+    {
+        // Only OnDemandLevelHolder registers the check, and nothing has touched it.
+        var act = () => MemoryPackSerializer.Deserialize<OnDemandLevel>(BitConverter.GetBytes(9));
+        act.Should().Throw<MemoryPackSerializationException>();
+        MemoryPackSerializer.Deserialize<OnDemandLevel>(BitConverter.GetBytes(2)).Should().Be(OnDemandLevel.High);
+    }
+
+    [Fact]
+    public void CheckIsFoundForARawArray()
+    {
+        var bytes = MemoryPackSerializer.Serialize(new[] { OnDemandArrayLevel.Low, OnDemandArrayLevel.High });
+        var act = () => MemoryPackSerializer.Deserialize<OnDemandArrayLevel[]>(Patch(bytes, bytes.Length - 4, 9));
+        act.Should().Throw<MemoryPackSerializationException>();
+        MemoryPackSerializer.Deserialize<OnDemandArrayLevel[]>(bytes).Should().Equal(OnDemandArrayLevel.Low, OnDemandArrayLevel.High);
+    }
+
+    [Fact]
+    public void OwnCheckOfAnUnmanagedTypeIsFoundBeforeItHasRun()
+    {
+        // The value is copied raw, so nothing but the lookup runs OnDemandSelfChecked's static constructor.
+        var bytes = MemoryPackSerializer.Serialize(new OnDemandSelfChecked { Level = OnDemandSelfLevel.Low });
+        var act = () => MemoryPackSerializer.Deserialize<OnDemandSelfChecked>(Patch(bytes, 0, 9));
+        act.Should().Throw<MemoryPackSerializationException>();
+    }
+
+    [Fact]
+    public void CheckCoveringMoreFieldsIsKeptWhenAnotherTypeRunsFirst()
+    {
+        // OnDemandGuarded.Inside sorts first and reaches the private field; OnDemandGuardedOutside can't.
+        var outside = MemoryPackSerializer.Serialize(new OnDemandGuardedOutside { Value = new OnDemandGuarded(OnDemandGuardedLevel.High) });
+        MemoryPackSerializer.Deserialize<OnDemandGuardedOutside>(outside)!.Value.Level.Should().Be(OnDemandGuardedLevel.High);
+
+        var raw = MemoryPackSerializer.Serialize(new OnDemandGuarded(OnDemandGuardedLevel.Low));
+        var act = () => MemoryPackSerializer.Deserialize<OnDemandGuarded>(Patch(raw, 0, 9));
+        act.Should().Throw<MemoryPackSerializationException>();
+    }
+
+    [Fact]
+    public void RawCopiedMemberTypeGetsTheFormatterItsOwnerRegisters()
+    {
+        // The pair is copied raw. Its formatter checks the enum inside; a plain copy, the provider's own choice, would not.
+        var map = new Dictionary<string, KeyValuePair<OnDemandPairLevel, bool>> { ["a"] = new(OnDemandPairLevel.High, true) };
+        var bytes = MemoryPackSerializer.Serialize(map);
+        MemoryPackSerializer.Deserialize<Dictionary<string, KeyValuePair<OnDemandPairLevel, bool>>>(bytes)!["a"].Key.Should().Be(OnDemandPairLevel.High);
+
+        var act = () => MemoryPackSerializer.Deserialize<Dictionary<string, KeyValuePair<OnDemandPairLevel, bool>>>(Patch(bytes, bytes.Length - 8, 9));
+        act.Should().Throw<MemoryPackSerializationException>();
+    }
+
+    [Fact]
+    public void NamedTupleMemberRegisters()
+    {
+        var value = new OnDemandTupleHolder { Items = new() { ["a"] = (OnDemandTupleLevel.High, true) } };
+        var read = MemoryPackSerializer.Deserialize<OnDemandTupleHolder>(MemoryPackSerializer.Serialize(value))!;
+        read.Items!["a"].Should().Be((OnDemandTupleLevel.High, true));
     }
 
     [Fact]
@@ -105,6 +177,98 @@ public partial class UnregisteredStructHolder
 public partial class CallSiteOnly
 {
     public string? Name { get; set; }
+}
+
+public enum OnDemandLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+[MemoryPackable]
+public partial class OnDemandLevelHolder
+{
+    public OnDemandLevel Value;
+}
+
+public enum OnDemandArrayLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+[MemoryPackable]
+public partial class OnDemandArrayLevelHolder
+{
+    public OnDemandArrayLevel Value;
+}
+
+public enum OnDemandSelfLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+[MemoryPackable]
+public partial struct OnDemandSelfChecked
+{
+    public OnDemandSelfLevel Level;
+}
+
+public enum OnDemandGuardedLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+public partial struct OnDemandGuarded
+{
+    OnDemandGuardedLevel level;
+    public bool On;
+
+    public OnDemandGuarded(OnDemandGuardedLevel level)
+    {
+        this.level = level;
+        On = true;
+    }
+
+    public OnDemandGuardedLevel Level => level;
+
+    [MemoryPackable]
+    public partial class Inside
+    {
+        public OnDemandGuarded Value;
+    }
+}
+
+[MemoryPackable]
+public partial class OnDemandGuardedOutside
+{
+    public OnDemandGuarded Value;
+}
+
+public enum OnDemandPairLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+[MemoryPackable]
+public partial class OnDemandPairsHolder
+{
+    public Dictionary<string, KeyValuePair<OnDemandPairLevel, bool>>? Items { get; set; }
+}
+
+public enum OnDemandTupleLevel
+{
+    Low = 1,
+    High = 2,
+}
+
+[MemoryPackable]
+public partial class OnDemandTupleHolder
+{
+    public Dictionary<string, (OnDemandTupleLevel Level, bool On)>? Items { get; set; }
 }
 
 [MemoryPackable]

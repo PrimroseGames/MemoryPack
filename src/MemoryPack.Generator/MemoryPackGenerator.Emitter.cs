@@ -330,22 +330,14 @@ public partial class TypeMeta
         var scopedRef = "scoped ref";
         var staticRegisterFormatterMethod = $"static void IMemoryPackFormatterRegister.";
         var staticMemoryPackableMethod = $"static void IMemoryPackable<{TypeName}>.";
-        // A class or a generic type gets a formatter of its own that calls its serializer by name. Shared generic
-        // code reaching such a type's Serialize through the interface constraint gets a null function pointer
-        // under NativeAOT when the runtime builds the caller's dictionary after the callee's.
-        var ownFormatter = !IsValueType || IsInGenericScope();
-        var registerBody = !ownFormatter
-            ? $"global::MemoryPack.MemoryPackFormatterProvider.Register(new global::MemoryPack.Formatters.MemoryPackableFormatter<{TypeName}>());"
-            : "global::MemoryPack.MemoryPackFormatterProvider.Register(new __MemoryPackFormatter());";
+        // Every type gets a formatter of its own that calls its serializer by name. Shared generic code reaching
+        // Serialize through the interface constraint gets a null function pointer under NativeAOT when the runtime
+        // builds the caller's dictionary after the callee's.
+        var registerBody = "global::MemoryPack.MemoryPackFormatterProvider.Register(new __MemoryPackFormatter());";
         var registerT = $"global::MemoryPack.MemoryPackFormatterProvider.Register<{TypeName}>();";
         var serializeMethodSignarture = "Serialize<TBufferWriter>(ref MemoryPackWriter<TBufferWriter>";
 
-        var serializeHeader = !ownFormatter
-            ? $$"""
-    [global::MemoryPack.Internal.Preserve]
-    {{staticMemoryPackableMethod}}{{serializeMethodSignarture}} writer, {{scopedRef}} {{TypeName}}{{nullable}} value)
-"""
-            : $$"""
+        var serializeHeader = $$"""
     [global::MemoryPack.Internal.Preserve]
     sealed class __MemoryPackFormatter : global::MemoryPack.MemoryPackFormatter<{{TypeName}}>
     {
@@ -1066,16 +1058,6 @@ partial {{classOrInterfaceOrRecord}} {{TypeName}} : IMemoryPackFormatterRegister
 """;
 
         return code;
-    }
-
-    // A type nested in a generic type is generic too.
-    bool IsInGenericScope()
-    {
-        for (var type = Symbol; type is not null; type = type.ContainingType)
-        {
-            if (type.IsGenericType) return true;
-        }
-        return false;
     }
 
     public void EmitUnionFormatterTemplate(StringBuilder writer, INamedTypeSymbol formatterSymbol)

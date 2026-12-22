@@ -343,23 +343,17 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         Advance(utf8Value.Length + 8);
     }
 
+    // Packable types go through their formatter: from shared generic code, calling Serialize through the
+    // constraint can get a null function pointer under NativeAOT.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WritePackable<T>(scoped in T? value)
         where T : IMemoryPackable<T>
     {
         depth++;
         if (depth == DepthLimit) MemoryPackSerializationException.ThrowReachedDepthLimit(typeof(T));
-        if (SerializesDirectly<T>())
-            T.Serialize(ref this, ref Unsafe.AsRef(in value));
-        else
-            GetFormatter<T>().Serialize(ref this, ref Unsafe.AsRef(in value));
+        GetFormatter<T>().Serialize(ref this, ref Unsafe.AsRef(in value));
         depth--;
     }
-
-    // A class or a generic type goes through its formatter: from shared generic code, calling its Serialize
-    // through the constraint can get a null function pointer under NativeAOT.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static bool SerializesDirectly<T>() => typeof(T).IsValueType && !typeof(T).IsGenericType;
 
     // non packable, get formatter dynamically.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -465,12 +459,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         }
 
         WriteCollectionHeader(value.Length);
+        var formatter = GetFormatter<T>();
         for (int i = 0; i < value.Length; i++)
         {
-            if (SerializesDirectly<T>())
-                T.Serialize(ref this, ref value[i]);
-            else
-                GetFormatter<T>().Serialize(ref this, ref value[i]);
+            formatter.Serialize(ref this, ref value[i]);
         }
     }
 
@@ -485,12 +477,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         }
 
         WriteCollectionHeader(value.Length);
+        var formatter = GetFormatter<T>();
         for (int i = 0; i < value.Length; i++)
         {
-            if (SerializesDirectly<T>())
-                T.Serialize(ref this, ref value[i]);
-            else
-                GetFormatter<T>().Serialize(ref this, ref value[i]);
+            formatter.Serialize(ref this, ref value[i]);
         }
     }
 
@@ -505,12 +495,10 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         }
 
         WriteCollectionHeader(value.Length);
+        var formatter = GetFormatter<T>();
         for (int i = 0; i < value.Length; i++)
         {
-            if (SerializesDirectly<T>())
-                T.Serialize(ref this, ref Unsafe.AsRef(in value[i]));
-            else
-                GetFormatter<T>().Serialize(ref this, ref Unsafe.AsRef(in value[i]));
+            formatter.Serialize(ref this, ref Unsafe.AsRef(in value[i]));
         }
     }
 

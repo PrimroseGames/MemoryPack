@@ -15,9 +15,11 @@
 
     <ItemGroup>
         <ProjectReference Include="..\MemoryPack.Core\MemoryPack.Core.csproj" />
-        <!-- An analyzer, so a project referencing this one gets no Roslyn compile references. -->
+        <!-- An analyzer, so a project referencing this one gets no Roslyn compile references.
+             Removes the properties the engine's references to it remove, so a publish builds it once. -->
         <ProjectReference Include="..\MemoryPack.Generator\MemoryPack.Generator.csproj"
-                          OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                          OutputItemType="Analyzer" ReferenceOutputAssembly="false"
+                          GlobalPropertiesToRemove="PublishAot;PublishAotUsingRuntimePack;IsAotCompatible" />
     </ItemGroup>
 
 </Project>

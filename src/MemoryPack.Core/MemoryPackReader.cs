@@ -503,7 +503,13 @@ public ref partial struct MemoryPackReader
         var byteCount = length * 2;
         ref var src = ref GetSpanReference(byteCount);
 
-        var str = new string(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<byte, char>(ref src), length));
+        var chars = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<byte, char>(ref src), length);
+        if (!Utf16.IsValid(chars))
+        {
+            MemoryPackSerializationException.ThrowInvalidUtf16();
+        }
+
+        var str = new string(chars);
 
         Advance(byteCount);
 

@@ -1,4 +1,5 @@
-﻿using System.Buffers;
+﻿using MemoryPack.Internal;
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -261,6 +262,7 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
 
         ref var src = ref Unsafe.As<char, byte>(ref Unsafe.AsRef(in value.GetPinnableReference()));
         Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref dest, 4), ref src, (uint)copyByteCount);
+        Utf16Text.ReplaceUnpaired(MemoryMarshal.CreateSpan(ref Unsafe.As<byte, char>(ref Unsafe.Add(ref dest, 4)), value.Length));
 
         Advance(copyByteCount + 4);
     }
@@ -279,6 +281,7 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         ref var dest = ref GetSpanReference(copyByteCount + 4);
         Unsafe.WriteUnaligned(ref dest, value.Length);
         MemoryMarshal.AsBytes(value).CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref dest, 4), copyByteCount));
+        Utf16Text.ReplaceUnpaired(MemoryMarshal.CreateSpan(ref Unsafe.As<byte, char>(ref Unsafe.Add(ref dest, 4)), value.Length));
         Advance(copyByteCount + 4);
     }
 
@@ -310,7 +313,8 @@ public ref partial struct MemoryPackWriter<TBufferWriter>
         Unsafe.WriteUnaligned(ref Unsafe.Add(ref destPointer, 4), source.Length);
 
         var dest = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destPointer, 8), maxByteCount);
-        var status = Utf8.FromUtf16(source, dest, out var _, out var bytesWritten, replaceInvalidSequences: false);
+        // An unpaired surrogate becomes U+FFFD, one UTF-16 unit as well, so the length written above still holds.
+        var status = Utf8.FromUtf16(source, dest, out var _, out var bytesWritten, replaceInvalidSequences: true);
         if (status != OperationStatus.Done)
         {
             MemoryPackSerializationException.ThrowFailedEncoding(status);

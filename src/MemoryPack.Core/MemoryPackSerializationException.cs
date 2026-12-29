@@ -205,6 +205,12 @@ public class MemoryPackSerializationException : Exception
     }
 
     [DoesNotReturn]
+    public static void ThrowInvalidUtf16()
+    {
+        throw new MemoryPackSerializationException("The text is not valid UTF-16: it holds an unpaired surrogate.");
+    }
+
+    [DoesNotReturn]
     public static void ThrowCompressionFailed(OperationStatus status)
     {
         throw new MemoryPackSerializationException($"Failed in Brotli compression/decompression process, status: {status}.");

@@ -2,6 +2,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Unicode;
 
 namespace MemoryPack.Formatters;
 
@@ -18,16 +19,18 @@ public sealed class StringBuilderFormatter : MemoryPackFormatter<StringBuilder>
         }
 
         // Always UTF-16, whatever the options' string encoding.
-        writer.WriteCollectionHeader(value.Length);
+        var length = value.Length;
+        writer.WriteCollectionHeader(length);
+        if (length == 0) return;
 
-        foreach (var chunk in value.GetChunks())
-        {
-            ref var p = ref writer.GetSpanReference(checked(chunk.Length * 2));
-            ref var src = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(chunk.Span));
-            Unsafe.CopyBlockUnaligned(ref p, ref src, (uint)chunk.Length * 2);
+        // Written whole, as a surrogate pair may lie across two of the builder's chunks.
+        var size = checked(length * 2);
+        ref var p = ref writer.GetSpanReference(size);
+        var dest = MemoryMarshal.CreateSpan(ref Unsafe.As<byte, char>(ref p), length);
+        value.CopyTo(0, dest, length);
+        Utf16Text.ReplaceUnpaired(dest);
 
-            writer.Advance(chunk.Length * 2);
-        }
+        writer.Advance(size);
     }
 
     [Preserve]
@@ -60,6 +63,11 @@ public sealed class StringBuilderFormatter : MemoryPackFormatter<StringBuilder>
         var size = length * 2;
         ref var p = ref reader.GetSpanReference(size);
         var src = MemoryMarshal.CreateSpan(ref Unsafe.As<byte, char>(ref p), length);
+        if (!Utf16.IsValid(src))
+        {
+            MemoryPackSerializationException.ThrowInvalidUtf16();
+        }
+
         value.Append(src);
 
         reader.Advance(size);

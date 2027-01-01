@@ -16,13 +16,16 @@ public static class UnmanagedValidator<T>
     // Set once the types that register T's check have run, so the first raw read of T finds it.
     static bool resolved;
 
+    // False where every type has registered at module load; the AOT compiler folds it.
+    static bool ResolvesOnRead => RuntimeFeature.IsDynamicCodeSupported || MemoryPackFormatterProvider.RegistersOnDemand;
+
     public static bool IsRegistered => Current() != null;
 
     // The first registration wins.
     public static void Register(Validate validate)
     {
         ArgumentNullException.ThrowIfNull(validate);
-        if (RuntimeFeature.IsDynamicCodeSupported && !Volatile.Read(ref resolved))
+        if (ResolvesOnRead && !Volatile.Read(ref resolved))
         {
             MemoryPackFormatterProvider.RunOwnerSpecificValidatorRegistrant(typeof(T));
         }
@@ -47,7 +50,7 @@ public static class UnmanagedValidator<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Validate? Current()
     {
-        return !RuntimeFeature.IsDynamicCodeSupported || Volatile.Read(ref resolved) ? validator : Resolve();
+        return !ResolvesOnRead || Volatile.Read(ref resolved) ? validator : Resolve();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

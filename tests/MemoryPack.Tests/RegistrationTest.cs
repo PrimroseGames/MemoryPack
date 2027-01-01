@@ -29,6 +29,33 @@ public class RegistrationTest
     }
 
     [Fact]
+    public void LoadedModulesRegisterTheTypesNothingHasAskedFor()
+    {
+        // A second copy of both assemblies has statics of its own, so registering everything there leaves the
+        // types the other tests need untouched alone.
+        var context = new System.Runtime.Loader.AssemblyLoadContext(nameof(LoadedModulesRegisterTheTypesNothingHasAskedFor), isCollectible: true);
+        try
+        {
+            var core = context.LoadFromAssemblyPath(typeof(MemoryPackSerializer).Assembly.Location);
+            var tests = context.LoadFromAssemblyPath(typeof(RegistrationTest).Assembly.Location);
+            var provider = core.GetType(typeof(MemoryPackFormatterProvider).FullName!)!;
+            provider.Should().NotBeSameAs(typeof(MemoryPackFormatterProvider));
+
+            System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor(tests.ManifestModule.ModuleHandle);
+            var isRegistered = provider.GetMethod(nameof(MemoryPackFormatterProvider.IsRegistered))!
+                .MakeGenericMethod(tests.GetType(typeof(RegistrationProbe).FullName!)!);
+            isRegistered.Invoke(null, null).Should().Be(!MemoryPackFormatterProvider.RegistersOnDemand);
+
+            provider.GetMethod(nameof(MemoryPackFormatterProvider.RegisterLoadedModules))!.Invoke(null, null);
+            isRegistered.Invoke(null, null).Should().Be(true);
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    [Fact]
     public void CheckIsFoundBeforeTheTypeRegisteringItHasRun()
     {
         // Only OnDemandLevelHolder registers the check, and nothing has touched it.

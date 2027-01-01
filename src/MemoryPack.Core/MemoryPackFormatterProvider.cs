@@ -35,15 +35,23 @@ public static partial class MemoryPackFormatterProvider
     static readonly ConcurrentDictionary<Type, Type> formatterRegistrants = new ConcurrentDictionary<Type, Type>();
     static readonly ConcurrentDictionary<Type, (Type Registrant, bool OwnerSpecific)> validatorRegistrants = new ConcurrentDictionary<Type, (Type, bool)>();
 
+    // Every loaded module's registrations, where types register on demand.
+    static readonly ConcurrentQueue<Action> moduleRegistrations = new ConcurrentQueue<Action>();
+
     /// <summary>
     /// Whether a generated type registers its formatters and checks the first time one is asked for, where
-    /// compiling every type's registration at module load costs each process about a second. False without a JIT,
-    /// where registering at module load is what keeps each type's static constructor, and when the
-    /// MemoryPack.RegisterAtModuleLoad switch is set.
+    /// compiling every type's registration at module load costs each process about a second. Always false under
+    /// NativeAOT, where registering at module load is what keeps each type's static constructor. With a JIT the
+    /// MemoryPack.RegisterAtModuleLoad switch decides; without the switch, whether dynamic code is supported does.
+    /// A project that publishes for NativeAOT turns dynamic code off in its JIT builds too, so those need the
+    /// switch set to false to register on demand.
     /// </summary>
+    [FeatureGuard(typeof(RequiresDynamicCodeAttribute))]
+    [UnconditionalSuppressMessage("AOT", "IL4000", Justification = "The AOT compiler replaces the value with false.")]
     public static bool RegistersOnDemand { get; } =
-        RuntimeFeature.IsDynamicCodeSupported
-        && !(AppContext.TryGetSwitch("MemoryPack.RegisterAtModuleLoad", out var atModuleLoad) && atModuleLoad);
+        AppContext.TryGetSwitch("MemoryPack.RegisterAtModuleLoad", out var atModuleLoad)
+            ? !atModuleLoad
+            : RuntimeFeature.IsDynamicCodeSupported;
 
     static partial void RegisterInitialFormatters();
 
@@ -103,6 +111,25 @@ public static partial class MemoryPackFormatterProvider
     public static void AddValidatorRegistrant(Type type, Type registrant, bool ownerSpecific)
     {
         validatorRegistrants.TryAdd(type, (registrant, ownerSpecific));
+    }
+
+    /// <summary>For generated code: <paramref name="registerAll" /> runs every registration of one module.</summary>
+    public static void AddModuleRegistration(Action registerAll)
+    {
+        moduleRegistrations.Enqueue(registerAll);
+    }
+
+    /// <summary>
+    /// Registers every generated type of the modules loaded so far that has not been asked for yet. An app that
+    /// registers on demand can call it from a background thread as it starts, so later first uses find their type
+    /// compiled. Does nothing where types register at module load.
+    /// </summary>
+    public static void RegisterLoadedModules()
+    {
+        while (moduleRegistrations.TryDequeue(out var registerAll))
+        {
+            registerAll();
+        }
     }
 
     public static void RegisterGenericType(Type genericType, Type genericFormatterType)

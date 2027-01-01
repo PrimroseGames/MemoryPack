@@ -204,9 +204,7 @@ public partial class MemoryPackGenerator : IIncrementalGenerator
         if (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") == null) return ModuleSupport.None;
 
         var provider = compilation.GetTypeByMetadataName("MemoryPack.MemoryPackFormatterProvider");
-        var runtimeFeature = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.RuntimeFeature");
-        var onDemand = provider != null && provider.GetMembers("RegistersOnDemand").Length != 0
-                       && runtimeFeature != null && runtimeFeature.GetMembers("IsDynamicCodeSupported").Length != 0;
+        var onDemand = provider != null && provider.GetMembers("AddModuleRegistration").Length != 0;
         return onDemand ? ModuleSupport.OnDemand : ModuleSupport.AtModuleLoad;
     }
 
@@ -287,9 +285,10 @@ namespace MemoryPack.Generated
         if (onDemand)
         {
             sb.AppendLine($$"""
-            if (global::System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && {{Provider}}.RegistersOnDemand)
+            if ({{Provider}}.RegistersOnDemand)
             {
                 RegisterOnDemand();
+                {{Provider}}.AddModuleRegistration(RegisterAll);
                 return;
             }
 """);

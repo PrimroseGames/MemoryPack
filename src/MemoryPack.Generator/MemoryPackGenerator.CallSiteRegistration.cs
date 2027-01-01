@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Collections.Immutable;
 using System.Text;
 
 namespace MemoryPack.Generator;
@@ -19,21 +20,15 @@ partial class MemoryPackGenerator
 
     void RegisterCallSiteRegistration(IncrementalGeneratorInitializationContext context)
     {
-        var callSiteTypes = context.SyntaxProvider.CreateSyntaxProvider(
-                predicate: static (node, token) => node is InvocationExpressionSyntax invocation && InvokedName(invocation.Expression) is { } name && CallSiteMethodNames.Contains(name),
-                transform: static (context, token) =>
-                {
-                    if (context.SemanticModel.GetSymbolInfo(context.Node, token).Symbol is not IMethodSymbol method) return null;
-                    if (!method.IsGenericMethod || method.TypeArguments.Length == 0) return null;
-
-                    var containing = method.ContainingType;
-                    if (containing == null || containing.ContainingNamespace?.ToDisplayString() != "MemoryPack" || !CallSiteContainingTypes.Contains(containing.Name)) return null;
-
-                    return method.TypeArguments[0];
-                })
-            .Where(static x => x != null)
-            .Collect()
-            .WithTrackingName("MemoryPack.CallSite.1_TypeArguments");
+        // CreateSyntaxProvider goes through every node of the compilation on one thread.
+        var callSiteTypes = CommandLineBuild.IsActive
+            ? context.CompilationProvider.Select(static (compilation, token) => FindCallSiteTypes(compilation, token))
+            : context.SyntaxProvider.CreateSyntaxProvider(
+                    predicate: static (node, token) => IsCallSite(node),
+                    transform: static (context, token) => CallSiteType(context.Node, context.SemanticModel, token))
+                .Where(static x => x != null)
+                .Collect()
+                .WithTrackingName("MemoryPack.CallSite.1_TypeArguments");
 
         var source = callSiteTypes
             .Combine(context.CompilationProvider);
@@ -92,6 +87,40 @@ namespace MemoryPack.Generated
 """);
             context.AddSource("MemoryPack.CallSiteRegistration.g.cs", sb.ToString());
         });
+    }
+
+    static ImmutableArray<ITypeSymbol?> FindCallSiteTypes(Compilation compilation, CancellationToken token)
+    {
+        var typesByTree = CommandLineBuild.Map(compilation.SyntaxTrees.ToArray(), tree =>
+        {
+            SemanticModel? model = null;
+            List<ITypeSymbol?>? types = null;
+            foreach (var node in tree.GetRoot(token).DescendantNodes())
+            {
+                if (!IsCallSite(node)) continue;
+                if (CallSiteType(node, model ??= compilation.GetSemanticModel(tree), token) is { } type) (types ??= new()).Add(type);
+            }
+            return types;
+        }, token);
+
+        return typesByTree.Where(x => x != null).SelectMany(x => x!).ToImmutableArray();
+    }
+
+    static bool IsCallSite(SyntaxNode node)
+    {
+        return node is InvocationExpressionSyntax invocation && InvokedName(invocation.Expression) is { } name && CallSiteMethodNames.Contains(name);
+    }
+
+    // The type a MemoryPack call is made for, or null when the call is to something else.
+    static ITypeSymbol? CallSiteType(SyntaxNode node, SemanticModel model, CancellationToken token)
+    {
+        if (model.GetSymbolInfo(node, token).Symbol is not IMethodSymbol method) return null;
+        if (!method.IsGenericMethod || method.TypeArguments.Length == 0) return null;
+
+        var containing = method.ContainingType;
+        if (containing == null || containing.ContainingNamespace?.ToDisplayString() != "MemoryPack" || !CallSiteContainingTypes.Contains(containing.Name)) return null;
+
+        return method.TypeArguments[0];
     }
 
     static string? InvokedName(ExpressionSyntax expression)

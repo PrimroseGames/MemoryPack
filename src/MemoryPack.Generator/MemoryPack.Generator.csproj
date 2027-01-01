@@ -19,6 +19,12 @@
         <Description>Code generator for MemoryPack.</Description>
     </PropertyGroup>
 
+    <!-- The engine's Tools\NativeCsc is built around this exact DLL, so a publish must not stamp its commit or version into it. -->
+    <PropertyGroup>
+        <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+        <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    </PropertyGroup>
+
     <ItemGroup>
         <!-- https://learn.microsoft.com/en-us/visualstudio/extensibility/roslyn-version-support?view=vs-2022 -->
         <!-- require to support SyntaxValueProvider.ForAttributeWithMetadataName(Roslyn 4.3.0, VS2022 17.3) -->

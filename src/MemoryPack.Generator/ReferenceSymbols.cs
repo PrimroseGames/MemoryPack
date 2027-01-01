@@ -1,5 +1,6 @@
 ﻿using Microsoft.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace MemoryPack.Generator;
@@ -28,7 +29,12 @@ public class ReferenceSymbols
 
     public WellKnownTypes KnownTypes { get; }
 
-    public ReferenceSymbols(Compilation compilation)
+    static readonly ConditionalWeakTable<Compilation, ReferenceSymbols> cache = new();
+
+    // The same symbols serve every type of a compilation, and looking them up is not cheap.
+    public static ReferenceSymbols Of(Compilation compilation) => cache.GetValue(compilation, static x => new ReferenceSymbols(x));
+
+    ReferenceSymbols(Compilation compilation)
     {
         Compilation = compilation;
 

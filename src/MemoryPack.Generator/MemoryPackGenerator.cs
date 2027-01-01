@@ -97,23 +97,46 @@ public partial class MemoryPackGenerator : IIncrementalGenerator
                 .Combine(logProvider)
                 .WithTrackingName("MemoryPack.MemoryPackable.2_MemoryPackableCombined");
 
-            context.RegisterSourceOutput(source, static (context, source) =>
+            if (CommandLineBuild.IsActive)
             {
-                var (typeDeclaration, compilation) = source.Left;
+                context.RegisterSourceOutput(source.Collect(), static (context, sources) =>
+                {
+                    var outputs = CommandLineBuild.Map(sources, source =>
+                    {
+                        var output = new HeldGeneratorContext(context.CancellationToken);
+                        Generate(source.Left.Item1, source.Left.Item2, source.Right, output);
+                        return output;
+                    }, context.CancellationToken);
 
-                Generate(typeDeclaration, compilation, source.Right, new GeneratorContext(context));
-            });
+                    foreach (var output in outputs) output.Release(context);
+                });
+            }
+            else
+            {
+                context.RegisterSourceOutput(source, static (context, source) =>
+                {
+                    var (typeDeclaration, compilation) = source.Left;
+
+                    Generate(typeDeclaration, compilation, source.Right, new GeneratorContext(context));
+                });
+            }
         }
         {
             // One module initializer per assembly. Without a JIT it runs the static constructor of every
             // [MemoryPackable] type it can name, which registers that type's formatters and keeps the
             // constructor: NativeAOT can't find a type's registration method at runtime. With a JIT each type
             // registers when it is first asked for, and the initializer names what a type registers for others.
-            var registrationTargets = typeDeclarations
+            var registrationSource = typeDeclarations
                 .Combine(context.CompilationProvider)
                 .WithComparer(Comparer.Instance)
-                .Combine(logProvider)
-                .Select(static (source, token) => ModuleRegistration.Create(source.Left.Item1, source.Left.Item2, source.Right, token))
+                .Combine(logProvider);
+
+            var registrations = CommandLineBuild.IsActive
+                ? registrationSource.Collect().SelectMany(static (sources, token) => CommandLineBuild.Map(sources,
+                    source => ModuleRegistration.Create(source.Left.Item1, source.Left.Item2, source.Right, token), token))
+                : registrationSource.Select(static (source, token) => ModuleRegistration.Create(source.Left.Item1, source.Left.Item2, source.Right, token));
+
+            var registrationTargets = registrations
                 .Where(static x => x != null)
                 .Collect()
                 .WithTrackingName("MemoryPack.MemoryPackable.3_ModuleRegistrationTargets");
@@ -209,7 +232,7 @@ public partial class MemoryPackGenerator : IIncrementalGenerator
             {
                 try
                 {
-                    var meta = new TypeMeta(symbol, new ReferenceSymbols(compilation)) { ValidateEnumsAndBools = options.ValidateEnumsAndBools };
+                    var meta = new TypeMeta(symbol, ReferenceSymbols.Of(compilation)) { ValidateEnumsAndBools = options.ValidateEnumsAndBools };
                     if (meta.IsUnion || meta.GenerateType != GenerateType.NoGenerate)
                     {
                         foreach (var type in meta.UnmanagedFormatterRegistrations())
@@ -408,7 +431,7 @@ namespace MemoryPack.Generated
                 if (typeSymbol == null) continue;
                 if (reference == null)
                 {
-                    reference = new ReferenceSymbols(compilation);
+                    reference = ReferenceSymbols.Of(compilation);
                 }
 
                 if (generatePath is null && item.Right is { } options)
@@ -441,7 +464,7 @@ namespace MemoryPack.Generated
 
                     if (reference == null)
                     {
-                        reference = new ReferenceSymbols(compilation);
+                        reference = ReferenceSymbols.Of(compilation);
                     }
 
                     var meta = GenerateTypeScript(typeDeclaration, compilation, item.Right!, context, reference, unionMap);
@@ -505,6 +528,30 @@ namespace MemoryPack.Generated
         public void ReportDiagnostic(Diagnostic diagnostic)
         {
             context.ReportDiagnostic(diagnostic);
+        }
+    }
+
+    // Keeps what one type's generation produced until its turn comes.
+    class HeldGeneratorContext : IGeneratorContext
+    {
+        readonly List<(string HintName, string Source)> sources = new();
+        readonly List<Diagnostic> diagnostics = new();
+
+        public HeldGeneratorContext(CancellationToken cancellationToken)
+        {
+            CancellationToken = cancellationToken;
+        }
+
+        public CancellationToken CancellationToken { get; }
+
+        public void AddSource(string hintName, string source) => sources.Add((hintName, source));
+
+        public void ReportDiagnostic(Diagnostic diagnostic) => diagnostics.Add(diagnostic);
+
+        public void Release(SourceProductionContext context)
+        {
+            foreach (var diagnostic in diagnostics) context.ReportDiagnostic(diagnostic);
+            foreach (var (hintName, source) in sources) context.AddSource(hintName, source);
         }
     }
 }

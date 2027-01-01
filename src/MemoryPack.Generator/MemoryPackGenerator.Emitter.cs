@@ -33,7 +33,7 @@ partial class MemoryPackGenerator
             return;
         }
 
-        var reference = new ReferenceSymbols(compilation);
+        var reference = ReferenceSymbols.Of(compilation);
 
         var unionSymbol = default(INamedTypeSymbol);
         var unionFormatterAttr = typeSymbol.GetAttribute(reference.MemoryPackUnionFormatterAttribute);

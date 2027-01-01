@@ -45,7 +45,7 @@ partial class MemoryPackGenerator
             if (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") == null) return;
             if (compilation.GetTypeByMetadataName("MemoryPack.MemoryPackFormatterProvider") == null) return;
 
-            var reference = new ReferenceSymbols(compilation);
+            var reference = ReferenceSymbols.Of(compilation);
             var collector = new TypeCollector();
             foreach (var type in types)
             {
